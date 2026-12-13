@@ -40,8 +40,8 @@ n" href="icons/icon-192.svg">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
         integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 
-<link rel="stylesheet" href="css/styles.css?v=1.18.2">
-<link rel="stylesheet" href="css/erp.css?v=1.18.2">
+<link rel="stylesheet" href="css/styles.css?v=1.19.0">
+<link rel="stylesheet" href="css/erp.css?v=1.19.0">
 </head>
 <body>
 
@@ -1187,6 +1187,7 @@ n" href="icons/icon-192.svg">
         <select id="dispatchModalDriverSelect" style="width:100%;margin-top:6px">
           <option value="">Selecciona conductor...</option>
         </select>
+        <div id="dispatchModalBio" class="bio-nota" style="display:none"></div>
       </div>
       <div style="grid-column:1 / -1">
         <strong>Itinerario:</strong>
@@ -1301,6 +1302,7 @@ n" href="icons/icon-192.svg">
       <div class="md-field readonly span2">
         <label>🆔 Driver ID <span class="req">*</span> <span class="auto">auto</span></label>
         <input id="manualDispatchDriverId" type="text" placeholder="Se llena con el conductor" readonly />
+        <div id="manualDispatchBio" class="bio-nota" style="display:none"></div>
       </div>
       <div class="md-field span2">
         <label>🗺️ Itinerario <span class="req">*</span></label>
@@ -1428,10 +1430,10 @@ n" href="icons/icon-192.svg">
   <div id="mapaFloatingBody"></div>
 </div>
 
-<script src="js/functions.js?v=1.18.2"></script>
-<script src="js/main.js?v=1.18.2"></script>
-<script src="js/pwa.js?v=1.18.2"></script>
-<script src="js/shell.js?v=1.18.2"></script>
+<script src="js/functions.js?v=1.19.0"></script>
+<script src="js/main.js?v=1.19.0"></script>
+<script src="js/pwa.js?v=1.19.0"></script>
+<script src="js/shell.js?v=1.19.0"></script>
 <script>
   // Interruptor de tema claro/oscuro (persistente en localStorage).
   (function(){

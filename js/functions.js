@@ -108,6 +108,7 @@ const dispatchModalItinerarySelect = document.getElementById("dispatchModalItine
 const dispatchModalFichoSelect = document.getElementById("dispatchModalFichoSelect");
 const dispatchModalObs = document.getElementById("dispatchModalObs");
 const dispatchModalPreop = document.getElementById("dispatchModalPreop");
+const dispatchModalBio = document.getElementById("dispatchModalBio");
 const btnDispatchCancel = document.getElementById("btnDispatchCancel");
 const btnDispatchConfirm = document.getElementById("btnDispatchConfirm");
 const cancelDispatchModal = document.getElementById("cancelDispatchModal");
@@ -143,6 +144,7 @@ const manualDispatchMid = document.getElementById("manualDispatchMid");
 const manualDispatchConductorName = document.getElementById("manualDispatchConductorName");
 const manualDispatchConductorList = document.getElementById("manualDispatchConductorList");
 const manualDispatchDriverId = document.getElementById("manualDispatchDriverId");
+const manualDispatchBio = document.getElementById("manualDispatchBio");
 const manualDispatchItinerarySelect = document.getElementById("manualDispatchItinerarySelect");
 const manualDispatchObs = document.getElementById("manualDispatchObs");
 const btnManualDispatchCancel = document.getElementById("btnManualDispatchCancel");
@@ -169,6 +171,8 @@ let vehiculosSonarLoading = false;
 let vehiculosSonarLoadedOnce = false;
 let vehiculosSonarLastLoadedAt = 0;
 let manualDispatchVehicleLookupSeq = 0;
+let dispatchModalBioSeq = 0;      // v1.19.0: consulta del conductor del bus en la ventana de despacho
+let manualDispatchBioAuto = "";   // v1.19.0: lo último que la app escribió sola en el conductor manual
 const VEHICULOS_SONAR_REFRESH_MAX_AGE_MS = 5 * 60 * 1000;
 const ROW_UI_ID_KEY = "__ROW_UI_ID";
 let rowUiIdSeq = 1;
@@ -588,6 +592,149 @@ function renderDispatchModalPreop(state){
   dispatchModalPreop.textContent = `Alistamiento realizado: ${partes.join(" · ")}`;
 }
 
+/* ===================== Conductor del bus según el biométrico (v1.19.0, 13-dic-2026) =====================
+   Al abrir el despacho se le pregunta a Supabase (función conductor_del_bus) quién va en el bus:
+   1) el último que marcó ENTRADA en el biométrico con ese bus (cuando marca el siguiente, él toma el bus);
+   2) si nadie ha marcado, el programado a esa hora; 3) si tampoco, el que tiene Sonar (solo se informa).
+   Se preselecciona en los casos 1 y 2, y solo si el despachador no ha cambiado el conductor.
+   Si la consulta falla o tarda más de 4 s, el despacho sigue exactamente como antes. */
+const CONDUCTOR_DEL_BUS_RPC = "conductor_del_bus";
+const CONDUCTOR_DEL_BUS_ESPERA_MS = 4000;
+
+async function consultarConductorDelBus(interno){
+  const k = String(interno || "").trim();
+  if (!k || k === "-" || typeof planillaSupabaseClient === "undefined" || !planillaSupabaseClient) return { ok: false };
+  try {
+    const pedido = planillaSupabaseClient.rpc(CONDUCTOR_DEL_BUS_RPC, { p_interno: k });
+    const espera = new Promise(resolve => setTimeout(
+      () => resolve({ data: null, error: { message: "tardó demasiado" } }), CONDUCTOR_DEL_BUS_ESPERA_MS));
+    const { data, error } = await Promise.race([pedido, espera]);
+    if (error) return { ok: false, error: error.message || "consulta fallida" };
+    const fila = Array.isArray(data) ? (data[0] || null) : (data || null);
+    return { ok: true, fila };
+  } catch (err) {
+    return { ok: false, error: err?.message || "consulta fallida" };
+  }
+}
+
+function horaCortaBio(ts){
+  const m = String(ts || "").match(/(\d{2}:\d{2})/);
+  return m ? m[1] : "";
+}
+
+// Qué preseleccionar y qué decirle al despachador: { drId, nombre, tipo: ok | aviso | info, texto }.
+function leerConductorDelBus(res){
+  if (!res || !res.ok) {
+    return { drId: "", nombre: "", tipo: "info", texto: "Biométrico: no se pudo consultar. Revise el conductor." };
+  }
+  const f = res.fila;
+  if (!f) return { drId: "", nombre: "", tipo: "info", texto: "Biométrico: este bus no aparece en la consulta. Revise el conductor." };
+  const nombre = String(f.nombre || "").trim();
+  const drId = String(f.dr_id || "").trim();
+  const turno = f.turno ? ` (turno ${f.turno})` : "";
+  const extras = String(f.aviso || "").split(". ").map(s => s.trim()).filter(s => s
+    && !/^No está en Sonar/.test(s) && !/^Nadie ha marcado entrada/.test(s)
+    && !/^Nadie marcó ni está programado/.test(s) && !/^Sin conductor/.test(s));
+  const cola = extras.length ? ` Ojo: ${extras.join(". ")}.` : "";
+  if (f.segun === "marca") {
+    if (!drId) {
+      return { drId: "", nombre, tipo: "aviso",
+        texto: `Biométrico: ${nombre || "el conductor"} marcó entrada en este bus a las ${horaCortaBio(f.desde)}${turno}, pero no está en Sonar: escoja el conductor a mano.${cola}` };
+    }
+    return { drId, nombre, tipo: "ok",
+      texto: `Biométrico: ${nombre} marcó entrada en este bus a las ${horaCortaBio(f.desde)}${turno}.${cola}` };
+  }
+  if (f.segun === "programacion") {
+    if (!drId) {
+      return { drId: "", nombre, tipo: "aviso",
+        texto: `Biométrico: nadie ha marcado entrada en este bus. El programado es ${nombre || "un conductor"}${turno}, pero no está en Sonar: escoja el conductor a mano.${cola}` };
+    }
+    return { drId, nombre, tipo: "aviso",
+      texto: `Biométrico: nadie ha marcado entrada en este bus. Va el programado: ${nombre}${turno}, entra a las ${horaCortaBio(f.desde)}.${cola}` };
+  }
+  if (f.segun === "sonar") {
+    return { drId: "", nombre: "", tipo: "info",
+      texto: `Biométrico: nadie ha marcado ni hay programado a esta hora. Sonar tiene a ${nombre || f.dr_id || "un conductor"}.` };
+  }
+  return { drId: "", nombre: "", tipo: "aviso", texto: `Biométrico: ${String(f.aviso || "sin conductor").replace(/\.$/, "")}.` };
+}
+
+function pintarNotaBio(el, nota){
+  if (!el) return;
+  el.classList.remove("bio-cargando", "bio-ok", "bio-aviso", "bio-info");
+  if (!nota) { el.style.display = "none"; el.textContent = ""; return; }
+  el.classList.add(nota.tipo === "cargando" ? "bio-cargando" : `bio-${nota.tipo}`);
+  el.textContent = nota.texto;
+  el.style.display = "";
+}
+
+function escogerConductorEnSelect(selectEl, drId, nombre){
+  if (!selectEl || !drId) return false;
+  selectEl.value = drId;
+  if (selectEl.value !== drId) {
+    const op = document.createElement("option");
+    op.value = drId;
+    op.textContent = `${nombre || "Conductor"} | ${drId} | biométrico`;
+    selectEl.appendChild(op);
+    selectEl.value = drId;
+  }
+  return selectEl.value === drId;
+}
+
+// Ventana de despacho (enturnamiento y planilla).
+function conductorDelBusEnDespacho(interno){
+  const seq = ++dispatchModalBioSeq;
+  const inicial = String(dispatchModalDriverSelect?.value || "").trim();
+  pintarNotaBio(dispatchModalBio, { tipo: "cargando", texto: "Biométrico: consultando quién va en el bus…" });
+  consultarConductorDelBus(interno).then(res => {
+    if (seq !== dispatchModalBioSeq || !dispatchModal || dispatchModal.classList.contains("hidden")) return;
+    const nota = leerConductorDelBus(res);
+    if (nota.drId) {
+      const actual = String(dispatchModalDriverSelect?.value || "").trim();
+      if (actual === nota.drId) {
+        nota.texto += " Quedó escogido.";
+      } else if (actual === inicial && escogerConductorEnSelect(dispatchModalDriverSelect, nota.drId, nota.nombre)) {
+        nota.texto += " Quedó escogido.";
+      } else {
+        nota.tipo = "aviso";
+        nota.texto += " Usted escogió otro conductor.";
+      }
+    }
+    pintarNotaBio(dispatchModalBio, nota);
+  });
+}
+
+// Despacho manual: solo escribe si el campo está vacío o lo llenó la app (nunca encima de lo que
+// escribió el despachador).
+function conductorDelBusEnManual(internoValue, lookupSeq, nombreAntes){
+  const interno = String(internoValue || "").trim();
+  if (!interno) { pintarNotaBio(manualDispatchBio, null); return; }
+  const nombreTrasFila = String(manualDispatchConductorName?.value || "").trim();
+  const puedeEscribir = !nombreTrasFila || !nombreAntes || nombreTrasFila === manualDispatchBioAuto;
+  pintarNotaBio(manualDispatchBio, { tipo: "cargando", texto: "Biométrico: consultando quién va en el bus…" });
+  consultarConductorDelBus(interno).then(res => {
+    if (lookupSeq !== manualDispatchVehicleLookupSeq || !manualDispatchModal || manualDispatchModal.classList.contains("hidden")) return;
+    const nota = leerConductorDelBus(res);
+    if (nota.drId && manualDispatchConductorName) {
+      const actual = String(manualDispatchConductorName.value || "").trim();
+      const idActual = String(manualDispatchDriverId?.value || "").trim();
+      if (idActual === nota.drId) {
+        nota.texto += " Quedó escogido.";
+      } else if (puedeEscribir && actual === nombreTrasFila) {
+        const valor = `${nota.nombre} | ${nota.drId}`;
+        manualDispatchConductorName.value = valor;
+        manualDispatchBioAuto = valor;
+        applyManualDispatchConductorSelection();
+        nota.texto += " Quedó escogido.";
+      } else {
+        nota.tipo = "aviso";
+        nota.texto += " Usted escribió otro conductor.";
+      }
+    }
+    pintarNotaBio(manualDispatchBio, nota);
+  });
+}
+
 function openDispatchConfirmModal(payload = {}){
   if (!dispatchModal || !btnDispatchCancel || !btnDispatchConfirm) {
     const text = [
@@ -623,6 +770,7 @@ function openDispatchConfirmModal(payload = {}){
   if (dispatchModalObs) dispatchModalObs.textContent = payload.observaciones || "-";
   renderDispatchModalPreop(null);
   checkPreoperacionalForInterno(payload.interno).then(renderDispatchModalPreop);
+  conductorDelBusEnDespacho(payload.interno);
   dispatchModal.classList.remove("hidden");
   return new Promise(resolve => {
     dispatchModalResolver = resolve;
@@ -5094,7 +5242,9 @@ async function applyManualDispatchVehicleSelection(){
     if (row) fillManualDispatchInternoList();
   }
   if (lookupSeq !== manualDispatchVehicleLookupSeq) return;
+  const nombreAntes = String(manualDispatchConductorName?.value || "").trim();
   applyManualDispatchVehicleRow(row);
+  conductorDelBusEnManual(internoValue, lookupSeq, nombreAntes);
 }
 
 async function openManualDispatchModal(){
@@ -5108,6 +5258,8 @@ async function openManualDispatchModal(){
   if (manualDispatchBase) manualDispatchBase.value = "";
   if (manualDispatchMid) manualDispatchMid.value = "";
   if (manualDispatchConductorName) manualDispatchConductorName.value = "";
+  manualDispatchBioAuto = "";
+  pintarNotaBio(manualDispatchBio, null);
   if (manualDispatchDriverId) manualDispatchDriverId.value = "";
   if (manualDispatchObs) manualDispatchObs.value = "";
   if (manualDispatchItinerarySelect) {

@@ -5717,7 +5717,14 @@ async function getBiometricoSessionPayload(){
   } catch (_) { return null; }
 }
 
-async function pushBiometricoSession(){
+// v1.19.1 (16-dic-2026): el biométrico de adentro vive en el MISMO sitio (github.io) y guarda la sesión en el mismo
+// lugar que esta app. Cuando la reaplica, avisa "SIGNED_IN"; ese aviso llega aquí por onAuthStateChange y se la
+// volvíamos a mandar: un ciclo sin fin de ~50 consultas de sesión por segundo por cada PC con la pestaña abierta
+// (el 16-dic la base llegó a 148 por segundo y se cayó). Ahora solo se manda si el token cambió, o cuando el
+// biométrico se carga o la pide (forzar).
+let biometricoUltimoToken = null;
+
+async function pushBiometricoSession(forzar){
   if (!asistenciaBiometricaFrame || !asistenciaBiometricaFrame.contentWindow) {
     console.warn("[biometrico-autologin] iframe no disponible");
     return;
@@ -5727,6 +5734,8 @@ async function pushBiometricoSession(){
     console.warn("[biometrico-autologin] sin sesion Supabase para enviar");
     return;
   }
+  if (!forzar && payload.access_token === biometricoUltimoToken) return;   // misma sesión: no se reenvía (v1.19.1)
+  biometricoUltimoToken = payload.access_token;
   try {
     asistenciaBiometricaFrame.contentWindow.postMessage(
       { type: "BIOMETRICO_SESSION", payload },
@@ -5743,7 +5752,7 @@ function setupBiometricoAutoLogin(){
   console.info("[biometrico-autologin] listener instalado, esperando iframe");
   asistenciaBiometricaFrame.addEventListener("load", () => {
     console.info("[biometrico-autologin] iframe load detectado");
-    pushBiometricoSession();
+    pushBiometricoSession(true);
   });
   window.addEventListener("message", (event) => {
     if (event.origin !== BIOMETRICO_ORIGIN) return;
@@ -5751,7 +5760,7 @@ function setupBiometricoAutoLogin(){
     if (!data || typeof data !== "object") return;
     if (data.type === "BIOMETRICO_READY") {
       console.info("[biometrico-autologin] iframe READY recibido");
-      pushBiometricoSession();
+      pushBiometricoSession(true);
     }
     if (data.type === "BIOMETRICO_SESSION_OK") {
       console.info("[biometrico-autologin] iframe confirmo login", data.email || "");
@@ -5761,7 +5770,7 @@ function setupBiometricoAutoLogin(){
     }
   });
   try {
-    authSupabaseClient.auth.onAuthStateChange((_evt, _session) => { pushBiometricoSession(); });
+    authSupabaseClient.auth.onAuthStateChange((_evt, _session) => { pushBiometricoSession(false); });
   } catch (_) { /* sdk sin onAuthStateChange */ }
 }
 const mobileTabSwitcher = document.getElementById("mobileTabSwitcher");
@@ -9107,8 +9116,8 @@ document.querySelectorAll('.tab').forEach(tab => {
     if (tabId === 'conductor-documentos') loadConductorDocumentos();
     if (tabId === 'tabla-vehiculossonar' && !tablaVehiculosSonarLastLoadedAt) loadTablaVehiculosSonar();
     if (tabId === 'asistencia-biometrica') {
-      setTimeout(() => { pushBiometricoSession(); }, 300);
-      setTimeout(() => { pushBiometricoSession(); }, 1500);
+      setTimeout(() => { pushBiometricoSession(true); }, 300);    // al abrir la pestaña: se manda siempre
+      setTimeout(() => { pushBiometricoSession(true); }, 1500);
     }
     renderFlotaAlertaFlotante(); // se oculta dentro de Documentación Flota y reaparece al salir
     renderPreopAlertaFlotante(); // igual, dentro de Preoperacionales SICOV
